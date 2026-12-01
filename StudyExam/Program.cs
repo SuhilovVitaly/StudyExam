@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.DataProtection;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using StudyExam.Data;
 
@@ -25,7 +26,19 @@ if (hosted)
     var connectionString = builder.Configuration.GetConnectionString("StudyExam");
     if (string.IsNullOrWhiteSpace(connectionString))
         throw new InvalidOperationException("The StudyExam Azure SQL connection string is required.");
-    builder.Services.AddDbContext<ApplicationDbContext>(options => options.UseSqlServer(connectionString));
+    builder.Services.AddDbContext<ApplicationDbContext>(options =>
+    {
+        var connection = new SqlConnection(connectionString)
+        {
+            RetryLogicProvider = SqlConfigurableRetryFactory.CreateFixedRetryProvider(new SqlRetryLogicOption
+            {
+                NumberOfTries = 8,
+                DeltaTime = TimeSpan.FromSeconds(10),
+                TransientErrors = [40613] // Azure SQL serverless may be resuming.
+            })
+        };
+        options.UseSqlServer(connection, contextOwnsConnection: true);
+    });
 }
 else
 {
@@ -81,7 +94,8 @@ static string Digest(string token) => Convert.ToHexString(SHA256.HashData(Encodi
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-    await db.Database.EnsureCreatedAsync();
+    if (!hosted)
+        await db.Database.EnsureCreatedAsync();
     var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
     if (builder.Configuration["revoke"] is { } revoke)
     {
