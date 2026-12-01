@@ -1,0 +1,64 @@
+name: Deploy StudyExam to Azure
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studyexam-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish
+        run: dotnet publish StudyExam/StudyExam.csproj --configuration Release --output publish
+      - name: Sign in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Check the study bank configuration
+        shell: pwsh
+        run: |
+          $material = az webapp config appsettings list --resource-group VitaGroup --name 4OlgaWithLove --query "[?name=='StudyExam__MaterialDirectory'].value | [0]" -o tsv
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($material)) {
+            throw 'Configure StudyExam__MaterialDirectory and install the study bank before deployment.'
+          }
+      - name: Deploy
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: 4OlgaWithLove
+          package: publish
+      - name: Check HTTPS and anonymous access
+        shell: pwsh
+        run: |
+          $siteName = az webapp show --resource-group VitaGroup --name 4OlgaWithLove --query defaultHostName -o tsv
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($siteName)) { throw 'Cannot find Azure hostname.' }
+          if ($siteName -notmatch '\.azurewebsites\.net$') { throw 'Unexpected Azure hostname.' }
+          foreach ($attempt in 1..8) {
+            try {
+              $page = Invoke-WebRequest -Uri "https://$siteName/" -SkipHttpErrorCheck -TimeoutSec 10
+              $api = Invoke-WebRequest -Uri "https://$siteName/api/home" -SkipHttpErrorCheck -TimeoutSec 10
+              if ($page.StatusCode -eq 200 -and $page.Content.Contains('/app.js') -and $api.StatusCode -eq 401) { exit 0 }
+            } catch {
+              Write-Host 'Waiting for Azure App Service to respond.'
+            }
+            Start-Sleep -Seconds 10
+          }
+          throw 'Expected the trainer login page and HTTP 401 for anonymous study requests.'

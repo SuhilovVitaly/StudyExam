@@ -1,0 +1,9 @@
+**/bin/
+**/obj/
+tmp/
+StudyExam/Material/
+tools/import_yael.py
+tools/verify.cjs
+*.db
+*.db-shm
+*.db-wal
